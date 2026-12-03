@@ -55,9 +55,6 @@ const (
 	// postgresRestoreBackupRepoPathSuffix is appended to active-hub repo2-path on Velero restore
 	// so pgBackRest backup/WAL writes on the passive hub do not overwrite the source prefix.
 	postgresRestoreBackupRepoPathSuffix = "/temp"
-
-	pgBackRestProfileConfigMapName = "postgres-pgbackrest-profile"
-	pgBackRestProfileDataKey       = "backup-target.conf"
 )
 
 var postgresClusterGVR = schema.GroupVersionResource{
@@ -122,7 +119,7 @@ func ensurePostgresExternalBackupContributorConfigMap(
 		return nil
 	}
 
-	yamlRules, err := buildPostgresExternalBackupModifierRulesYAML(ctx, c, sources)
+	yamlRules, err := buildPostgresExternalBackupModifierRulesYAML(sources)
 	if err != nil {
 		return err
 	}
@@ -301,12 +298,8 @@ func pgBackRestSecretName(pgbackrest map[string]interface{}) string {
 	return ""
 }
 
-func buildPostgresExternalBackupModifierRulesYAML(
-	ctx context.Context,
-	c client.Client,
-	sources []postgresExternalRepoSource,
-) (string, error) {
-	rules := make([]interface{}, 0, len(sources)+1)
+func buildPostgresExternalBackupModifierRulesYAML(sources []postgresExternalRepoSource) (string, error) {
+	rules := make([]interface{}, 0, len(sources))
 	for i := range sources {
 		rule, err := postgresExternalBackupModifierRule(sources[i])
 		if err != nil {
@@ -314,12 +307,6 @@ func buildPostgresExternalBackupModifierRulesYAML(
 		}
 		rules = append(rules, rule)
 	}
-
-	profileRules, err := postgresProfileConfigMapModifierRules(ctx, c, sources)
-	if err != nil {
-		return "", err
-	}
-	rules = append(rules, profileRules...)
 
 	doc := resourceModifierDocument{
 		Version:               "v1",
@@ -411,85 +398,4 @@ func postgresClusterRestoreMergePatch(src postgresExternalRepoSource) (string, e
 
 func appendPgBackRestRepoPathSuffix(repoPath string) string {
 	return strings.TrimRight(repoPath, "/") + postgresRestoreBackupRepoPathSuffix
-}
-
-var repo2PathLinePattern = regexp.MustCompile(`(?m)^repo2-path=(.+)\s*$`)
-
-func postgresProfileConfigMapModifierRules(
-	ctx context.Context,
-	c client.Client,
-	sources []postgresExternalRepoSource,
-) ([]interface{}, error) {
-	seen := make(map[string]struct{})
-	rules := make([]interface{}, 0)
-
-	for i := range sources {
-		ns := sources[i].namespace
-		if _, ok := seen[ns]; ok {
-			continue
-		}
-		seen[ns] = struct{}{}
-
-		cm := &corev1.ConfigMap{}
-		if err := c.Get(ctx, client.ObjectKey{
-			Name: pgBackRestProfileConfigMapName, Namespace: ns,
-		}, cm); err != nil {
-			if apierrors.IsNotFound(err) {
-				continue
-			}
-			return nil, err
-		}
-
-		original := cm.Data[pgBackRestProfileDataKey]
-		updated, ok := rewriteProfileBackupTargetRepo2Path(original, sources[i].repo2Path)
-		if !ok {
-			continue
-		}
-
-		patch, err := json.Marshal(map[string]interface{}{
-			"data": map[string]interface{}{
-				pgBackRestProfileDataKey: updated,
-			},
-		})
-		if err != nil {
-			return nil, err
-		}
-
-		rules = append(rules, map[string]interface{}{
-			"conditions": map[string]interface{}{
-				"groupResource":     "configmaps",
-				"resourceNameRegex": "^" + regexp.QuoteMeta(pgBackRestProfileConfigMapName) + "$",
-				"namespaces":        []string{ns},
-			},
-			"mergePatches": []map[string]interface{}{
-				{"patchData": string(patch)},
-			},
-		})
-	}
-	return rules, nil
-}
-
-func rewriteProfileBackupTargetRepo2Path(backupTargetConf, fallbackRepoPath string) (string, bool) {
-	if strings.TrimSpace(backupTargetConf) == "" {
-		if fallbackRepoPath == "" {
-			return "", false
-		}
-		return fmt.Sprintf("[global]\nrepo2-path=%s\n", appendPgBackRestRepoPathSuffix(fallbackRepoPath)), true
-	}
-
-	if !repo2PathLinePattern.MatchString(backupTargetConf) {
-		if fallbackRepoPath == "" {
-			return "", false
-		}
-		return backupTargetConf + fmt.Sprintf("\nrepo2-path=%s\n", appendPgBackRestRepoPathSuffix(fallbackRepoPath)), true
-	}
-
-	out := repo2PathLinePattern.ReplaceAllStringFunc(backupTargetConf, func(line string) string {
-		sub := repo2PathLinePattern.FindStringSubmatch(line)
-		if len(sub) < 2 {
-			return line
-		}
-		return "repo2-path=" + appendPgBackRestRepoPathSuffix(strings.TrimSpace(sub[1]))
-	})
-	return out, true
 }

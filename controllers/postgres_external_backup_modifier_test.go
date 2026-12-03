@@ -17,16 +17,10 @@ limitations under the License.
 package controllers
 
 import (
-	"context"
 	"encoding/json"
-	"strings"
 	"testing"
 
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 func Test_postgresExternalRepoFromCluster_s3(t *testing.T) {
@@ -120,25 +114,12 @@ func Test_buildPostgresExternalBackupModifierRulesYAML(t *testing.T) {
 		s3Endpoint:   "e",
 		s3Region:     "r",
 	}}
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	profileCM := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      pgBackRestProfileConfigMapName,
-			Namespace: "multicluster-global-hub",
-		},
-		Data: map[string]string{
-			pgBackRestProfileDataKey: "[global]\nrepo2-path=/pgbackrest/mgh/repo2/hub-a\n",
-		},
-	}
-	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(profileCM).Build()
-
-	yamlRules, err := buildPostgresExternalBackupModifierRulesYAML(context.Background(), cl, sources)
+	yamlRules, err := buildPostgresExternalBackupModifierRulesYAML(sources)
 	if err != nil {
 		t.Fatal(err)
 	}
 	rules, err := parseResourceModifierRulesYAML(yamlRules)
-	if err != nil || len(rules) != 2 {
+	if err != nil || len(rules) != 1 {
 		t.Fatalf("rules: len=%d err=%v", len(rules), err)
 	}
 }
@@ -180,13 +161,3 @@ func Test_postgresClusterRestoreMergePatch_backupPathTemp(t *testing.T) {
 	}
 }
 
-func Test_rewriteProfileBackupTargetRepo2Path(t *testing.T) {
-	in := "[global]\nrepo2-path=/pgbackrest/mgh/repo2/hub-a\nrepo2-retention-full=4\n"
-	out, ok := rewriteProfileBackupTargetRepo2Path(in, "")
-	if !ok {
-		t.Fatal("expected ok")
-	}
-	if !strings.Contains(out, "repo2-path=/pgbackrest/mgh/repo2/hub-a/temp") {
-		t.Errorf("out:\n%s", out)
-	}
-}
