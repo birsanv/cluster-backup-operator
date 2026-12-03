@@ -17,10 +17,16 @@ limitations under the License.
 package controllers
 
 import (
+	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 func Test_postgresExternalRepoFromCluster_s3(t *testing.T) {
@@ -114,17 +120,30 @@ func Test_buildPostgresExternalBackupModifierRulesYAML(t *testing.T) {
 		s3Endpoint:   "e",
 		s3Region:     "r",
 	}}
-	yamlRules, err := buildPostgresExternalBackupModifierRulesYAML(sources)
+	scheme := runtime.NewScheme()
+	_ = corev1.AddToScheme(scheme)
+	profileCM := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      pgBackRestProfileConfigMapName,
+			Namespace: "multicluster-global-hub",
+		},
+		Data: map[string]string{
+			pgBackRestProfileDataKey: "[global]\nrepo2-path=/pgbackrest/mgh/repo2/hub-a\n",
+		},
+	}
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(profileCM).Build()
+
+	yamlRules, err := buildPostgresExternalBackupModifierRulesYAML(context.Background(), cl, sources)
 	if err != nil {
 		t.Fatal(err)
 	}
 	rules, err := parseResourceModifierRulesYAML(yamlRules)
-	if err != nil || len(rules) != 1 {
+	if err != nil || len(rules) != 2 {
 		t.Fatalf("rules: len=%d err=%v", len(rules), err)
 	}
 }
 
-func Test_postgresDataSourceMergePatch_json(t *testing.T) {
+func Test_postgresClusterRestoreMergePatch_backupPathTemp(t *testing.T) {
 	src := postgresExternalRepoSource{
 		namespace:  "multicluster-global-hub",
 		name:         "postgres",
@@ -136,7 +155,7 @@ func Test_postgresDataSourceMergePatch_json(t *testing.T) {
 		s3Endpoint:   "s3.us-east-2.amazonaws.com",
 		s3Region:     "us-east-2",
 	}
-	raw, err := postgresDataSourceMergePatch(src)
+	raw, err := postgresClusterRestoreMergePatch(src)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,8 +165,28 @@ func Test_postgresDataSourceMergePatch_json(t *testing.T) {
 	}
 	spec, _ := doc["spec"].(map[string]interface{})
 	ds, _ := spec["dataSource"].(map[string]interface{})
-	pgr, _ := ds["pgbackrest"].(map[string]interface{})
-	if pgr["stanza"] != "db" {
-		t.Errorf("stanza: %v", pgr["stanza"])
+	dsPgr, _ := ds["pgbackrest"].(map[string]interface{})
+	dsGlobal, _ := dsPgr["global"].(map[string]interface{})
+	if dsGlobal["repo2-path"] != "/pgbackrest/mgh/repo2/id" {
+		t.Errorf("dataSource repo2-path = %v", dsGlobal["repo2-path"])
+	}
+
+	bk, _ := spec["backups"].(map[string]interface{})
+	bkPgr, _ := bk["pgbackrest"].(map[string]interface{})
+	bkGlobal, _ := bkPgr["global"].(map[string]interface{})
+	want := "/pgbackrest/mgh/repo2/id/temp"
+	if bkGlobal["repo2-path"] != want {
+		t.Errorf("backups repo2-path = %v, want %s", bkGlobal["repo2-path"], want)
+	}
+}
+
+func Test_rewriteProfileBackupTargetRepo2Path(t *testing.T) {
+	in := "[global]\nrepo2-path=/pgbackrest/mgh/repo2/hub-a\nrepo2-retention-full=4\n"
+	out, ok := rewriteProfileBackupTargetRepo2Path(in, "")
+	if !ok {
+		t.Fatal("expected ok")
+	}
+	if !strings.Contains(out, "repo2-path=/pgbackrest/mgh/repo2/hub-a/temp") {
+		t.Errorf("out:\n%s", out)
 	}
 }
