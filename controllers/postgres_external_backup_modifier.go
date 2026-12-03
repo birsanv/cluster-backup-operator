@@ -104,6 +104,13 @@ func ensurePostgresExternalBackupContributorConfigMap(
 	}
 
 	if len(sources) == 0 {
+		// On passive hubs, Restore runs before PostgresCluster exists locally. Rules may
+		// already be present from credentials backup (built on the active hub). Do not
+		// delete the contributor ConfigMap during Restore — only on BackupSchedule reconcile.
+		if !postgresModifierDeleteWhenNoSources(backupSchedule) {
+			logger.V(1).Info("keeping postgres external backup restore modifier (no local PostgresCluster; restore in progress)")
+			return nil
+		}
 		cm := &corev1.ConfigMap{}
 		key := client.ObjectKey{Name: PostgresExternalBackupModifierConfigMapName, Namespace: namespace}
 		if getErr := c.Get(ctx, key, cm); getErr != nil {
@@ -168,6 +175,12 @@ func ensurePostgresExternalBackupContributorConfigMap(
 		)
 	}
 	return nil
+}
+
+// postgresModifierDeleteWhenNoSources is false during ACM Restore (no BackupSchedule owner)
+// so contributor rules from credentials backup survive until PostgresCluster is restored.
+func postgresModifierDeleteWhenNoSources(backupSchedule *v1beta1.BackupSchedule) bool {
+	return backupSchedule != nil
 }
 
 func postgresClusterCRDPresent(dc discovery.DiscoveryInterface) bool {

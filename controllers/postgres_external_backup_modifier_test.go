@@ -20,6 +20,8 @@ import (
 	"encoding/json"
 	"testing"
 
+	v1beta1 "github.com/stolostron/cluster-backup-operator/api/v1beta1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -104,15 +106,15 @@ func Test_postgresExternalRepoFromCluster_volumeOnly(t *testing.T) {
 
 func Test_buildPostgresExternalBackupModifierRulesYAML(t *testing.T) {
 	sources := []postgresExternalRepoSource{{
-		namespace:    "multicluster-global-hub",
-		name:         "postgres",
-		stanza:       "db",
-		secretName:   "pgbackrest-s3",
-		repo2Path:    "/pgbackrest/mgh/repo2/hub-a",
-		repoName:     "repo2",
-		s3Bucket:     "b",
-		s3Endpoint:   "e",
-		s3Region:     "r",
+		namespace:  "multicluster-global-hub",
+		name:       "postgres",
+		stanza:     "db",
+		secretName: "pgbackrest-s3",
+		repo2Path:  "/pgbackrest/mgh/repo2/hub-a",
+		repoName:   "repo2",
+		s3Bucket:   "b",
+		s3Endpoint: "e",
+		s3Region:   "r",
 	}}
 	yamlRules, err := buildPostgresExternalBackupModifierRulesYAML(sources)
 	if err != nil {
@@ -127,14 +129,14 @@ func Test_buildPostgresExternalBackupModifierRulesYAML(t *testing.T) {
 func Test_postgresClusterRestoreMergePatch_backupPathTemp(t *testing.T) {
 	src := postgresExternalRepoSource{
 		namespace:  "multicluster-global-hub",
-		name:         "postgres",
-		stanza:       "db",
-		secretName:   "multicluster-global-hub-pgbackrest-s3",
-		repo2Path:    "/pgbackrest/mgh/repo2/id",
-		repoName:     "repo2",
-		s3Bucket:     "vb-velero-backup",
-		s3Endpoint:   "s3.us-east-2.amazonaws.com",
-		s3Region:     "us-east-2",
+		name:       "postgres",
+		stanza:     "db",
+		secretName: "multicluster-global-hub-pgbackrest-s3",
+		repo2Path:  "/pgbackrest/mgh/repo2/id",
+		repoName:   "repo2",
+		s3Bucket:   "vb-velero-backup",
+		s3Endpoint: "s3.us-east-2.amazonaws.com",
+		s3Region:   "us-east-2",
 	}
 	raw, err := postgresClusterRestoreMergePatch(src)
 	if err != nil {
@@ -161,3 +163,12 @@ func Test_postgresClusterRestoreMergePatch_backupPathTemp(t *testing.T) {
 	}
 }
 
+func Test_postgresModifierDeleteWhenNoSources(t *testing.T) {
+	if postgresModifierDeleteWhenNoSources(nil) {
+		t.Fatal("restore reconcile must not delete contributor CM when no local PostgresCluster")
+	}
+	bs := &v1beta1.BackupSchedule{ObjectMeta: metav1.ObjectMeta{Name: "schedule"}}
+	if !postgresModifierDeleteWhenNoSources(bs) {
+		t.Fatal("backup schedule reconcile may delete contributor CM when no external repo")
+	}
+}
