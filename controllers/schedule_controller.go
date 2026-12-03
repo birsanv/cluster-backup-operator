@@ -108,7 +108,8 @@ type BackupScheduleReconciler struct {
 //+kubebuilder:rbac:groups=velero.io,resources=backups,verbs=get;list;watch;create;update;patch
 //+kubebuilder:rbac:groups=velero.io,resources=backupstoragelocations,verbs=get;list;watch
 //+kubebuilder:rbac:groups=velero.io,resources=deletebackuprequests,verbs=create;list;watch
-//+kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch
+//+kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch;delete
+//+kubebuilder:rbac:groups=postgres-operator.crunchydata.com,resources=postgresclusters,verbs=get;list;watch
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
@@ -162,6 +163,12 @@ func (r *BackupScheduleReconciler) Reconcile(
 
 	// Master Velero restore modifier ConfigMap is tied to BackupSchedule even when paused
 	// (passive hubs need it available before an ACM Restore runs).
+	if err := ensurePostgresExternalBackupContributorConfigMap(
+		ctx, r.Client, r.DynamicClient, r.DiscoveryClient, r.Scheme,
+		backupSchedule.Namespace, backupSchedule,
+	); err != nil {
+		return ctrl.Result{}, err
+	}
 	if err := ensureMergedRestoreResourceModifierConfigMap(
 		ctx, r.Client, r.Scheme, backupSchedule.Namespace, backupSchedule,
 	); err != nil {

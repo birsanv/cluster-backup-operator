@@ -424,6 +424,7 @@ When the operator creates `velero.io/Restore` objects for an ACM `Restore`, each
 The operator builds that ConfigMap on every `BackupSchedule` reconcile (including when the schedule is **paused**) and again when an ACM `Restore` starts:
 
 - **Core rules** (operator-owned) include setting `spec.shutdown: true` on every restored `postgresclusters.postgres-operator.crunchydata.com` so pgBackRest does not archive to the wrong repository before cutover.
+- **Postgres external repo rules** (operator-owned contributor ConfigMap `acm-velero-restore-modifier-postgres-external-repo`) are built from any `PostgresCluster` whose `spec.backups.pgbackrest.repos` include S3, GCS, or Azure. Each rule merges `spec.dataSource.pgbackrest` (stanza, S3 repo, `repo2-path`, backup Secret) for passive bootstrap restore. Reconciled on `BackupSchedule` and ACM `Restore`.
 - **Contributor ConfigMaps** use annotation `cluster.open-cluster-management.io/backup-modifier: <component-id>` and data key `resource-modifier-rules.yaml`. Rules are merged into the master ConfigMap in annotation order. Label contributor ConfigMaps with `cluster.open-cluster-management.io/backup: credentials` (or another backup label) so they are included in hub backups.
 
 Do not edit the master ConfigMap directly; changes are overwritten on reconcile. See [config/velero/acm-velero-restore-modifier-contributor-example.yaml](config/velero/acm-velero-restore-modifier-contributor-example.yaml).

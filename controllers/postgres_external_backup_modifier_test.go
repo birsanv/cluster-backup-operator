@@ -1,0 +1,153 @@
+/*
+Copyright 2022.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controllers
+
+import (
+	"encoding/json"
+	"testing"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+)
+
+func Test_postgresExternalRepoFromCluster_s3(t *testing.T) {
+	obj := &unstructured.Unstructured{}
+	obj.SetAPIVersion("postgres-operator.crunchydata.com/v1beta1")
+	obj.SetKind("PostgresCluster")
+	obj.SetNamespace("multicluster-global-hub")
+	obj.SetName("postgres")
+	if err := unstructured.SetNestedField(obj.Object, map[string]interface{}{
+		"pgbackrest": map[string]interface{}{
+			"global": map[string]interface{}{
+				"repo2-path": "/pgbackrest/mgh/repo2/source-id",
+			},
+			"configuration": []interface{}{
+				map[string]interface{}{
+					"secret": map[string]interface{}{
+						"name": "multicluster-global-hub-pgbackrest-s3",
+					},
+				},
+			},
+			"repos": []interface{}{
+				map[string]interface{}{
+					"name": "repo2",
+					"s3": map[string]interface{}{
+						"bucket":   "vb-velero-backup",
+						"endpoint": "s3.us-east-2.amazonaws.com",
+						"region":   "us-east-2",
+					},
+				},
+				map[string]interface{}{
+					"name": "repo1",
+					"volume": map[string]interface{}{
+						"volumeClaimSpec": map[string]interface{}{},
+					},
+				},
+			},
+		},
+	}, "spec", "backups"); err != nil {
+		t.Fatal(err)
+	}
+
+	src, ok := postgresExternalRepoFromCluster(obj)
+	if !ok {
+		t.Fatal("expected external repo")
+	}
+	if src.secretName != "multicluster-global-hub-pgbackrest-s3" {
+		t.Errorf("secretName = %q", src.secretName)
+	}
+	if src.repo2Path != "/pgbackrest/mgh/repo2/source-id" {
+		t.Errorf("repo2Path = %q", src.repo2Path)
+	}
+	if src.s3Bucket != "vb-velero-backup" {
+		t.Errorf("bucket = %q", src.s3Bucket)
+	}
+}
+
+func Test_postgresExternalRepoFromCluster_volumeOnly(t *testing.T) {
+	obj := &unstructured.Unstructured{}
+	obj.SetAPIVersion("postgres-operator.crunchydata.com/v1beta1")
+	obj.SetKind("PostgresCluster")
+	obj.SetNamespace("ns")
+	obj.SetName("postgres")
+	if err := unstructured.SetNestedField(obj.Object, map[string]interface{}{
+		"pgbackrest": map[string]interface{}{
+			"repos": []interface{}{
+				map[string]interface{}{
+					"name": "repo1",
+					"volume": map[string]interface{}{
+						"volumeClaimSpec": map[string]interface{}{},
+					},
+				},
+			},
+		},
+	}, "spec", "backups"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := postgresExternalRepoFromCluster(obj); ok {
+		t.Fatal("expected no external repo")
+	}
+}
+
+func Test_buildPostgresExternalBackupModifierRulesYAML(t *testing.T) {
+	sources := []postgresExternalRepoSource{{
+		namespace:    "multicluster-global-hub",
+		name:         "postgres",
+		stanza:       "db",
+		secretName:   "pgbackrest-s3",
+		repo2Path:    "/pgbackrest/mgh/repo2/hub-a",
+		repoName:     "repo2",
+		s3Bucket:     "b",
+		s3Endpoint:   "e",
+		s3Region:     "r",
+	}}
+	yamlRules, err := buildPostgresExternalBackupModifierRulesYAML(sources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules, err := parseResourceModifierRulesYAML(yamlRules)
+	if err != nil || len(rules) != 1 {
+		t.Fatalf("rules: len=%d err=%v", len(rules), err)
+	}
+}
+
+func Test_postgresDataSourceMergePatch_json(t *testing.T) {
+	src := postgresExternalRepoSource{
+		namespace:  "multicluster-global-hub",
+		name:         "postgres",
+		stanza:       "db",
+		secretName:   "multicluster-global-hub-pgbackrest-s3",
+		repo2Path:    "/pgbackrest/mgh/repo2/id",
+		repoName:     "repo2",
+		s3Bucket:     "vb-velero-backup",
+		s3Endpoint:   "s3.us-east-2.amazonaws.com",
+		s3Region:     "us-east-2",
+	}
+	raw, err := postgresDataSourceMergePatch(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]interface{}
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+		t.Fatal(err)
+	}
+	spec, _ := doc["spec"].(map[string]interface{})
+	ds, _ := spec["dataSource"].(map[string]interface{})
+	pgr, _ := ds["pgbackrest"].(map[string]interface{})
+	if pgr["stanza"] != "db" {
+		t.Errorf("stanza: %v", pgr["stanza"])
+	}
+}
