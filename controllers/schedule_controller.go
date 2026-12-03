@@ -27,6 +27,7 @@ import (
 	"github.com/pkg/errors"
 	v1beta1 "github.com/stolostron/cluster-backup-operator/api/v1beta1"
 	veleroapi "github.com/vmware-tanzu/velero/pkg/apis/velero/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -35,10 +36,13 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/restmapper"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
 // ResourceType is the type to contain resource type string value
@@ -104,6 +108,7 @@ type BackupScheduleReconciler struct {
 //+kubebuilder:rbac:groups=velero.io,resources=backups,verbs=get;list;watch;create;update;patch
 //+kubebuilder:rbac:groups=velero.io,resources=backupstoragelocations,verbs=get;list;watch
 //+kubebuilder:rbac:groups=velero.io,resources=deletebackuprequests,verbs=create;list;watch
+//+kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
@@ -151,6 +156,14 @@ func (r *BackupScheduleReconciler) Reconcile(
 		&veleroScheduleList,
 		client.InNamespace(req.Namespace),
 		client.MatchingFields{scheduleOwnerKey: req.Name},
+	); err != nil {
+		return ctrl.Result{}, err
+	}
+
+	// Master Velero restore modifier ConfigMap is tied to BackupSchedule even when paused
+	// (passive hubs need it available before an ACM Restore runs).
+	if err := ensureMergedRestoreResourceModifierConfigMap(
+		ctx, r.Client, r.Scheme, backupSchedule.Namespace, backupSchedule,
 	); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -207,6 +220,7 @@ func (r *BackupScheduleReconciler) Reconcile(
 		return updateBackupSchedulePhaseWhenPaused(ctx, r.Client, veleroScheduleList,
 			backupSchedule, v1beta1.SchedulePhaseBackupCollision, collisionMsg)
 	}
+
 	// no velero schedules, so create them
 	if len(veleroScheduleList.Items) == 0 {
 		clusterID, _ := getHubIdentification(ctx, r.Client)
@@ -482,6 +496,11 @@ func (r *BackupScheduleReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&v1beta1.BackupSchedule{}).
 		Owns(&veleroapi.Schedule{}).
+		Watches(
+			&corev1.ConfigMap{},
+			handler.EnqueueRequestsFromMapFunc(r.mapContributorResourceModifierConfigMapToBackupSchedules),
+			builder.WithPredicates(contributorResourceModifierConfigMapPredicate()),
+		).
 		WithEventFilter(predicate.Funcs{
 			UpdateFunc: func(e event.UpdateEvent) bool {
 				// Ignore updates to CR status in which case metadata.Generation does not change
@@ -489,4 +508,44 @@ func (r *BackupScheduleReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			},
 		}).
 		Complete(r)
+}
+
+func contributorResourceModifierConfigMapPredicate() predicate.Predicate {
+	return predicate.NewPredicateFuncs(func(obj client.Object) bool {
+		cm, ok := obj.(*corev1.ConfigMap)
+		if !ok {
+			return false
+		}
+		if cm.GetName() == ACMRestoreResourceModifierConfigMapName {
+			return false
+		}
+		_, has := cm.GetAnnotations()[BackupModifierAnnotation]
+		return has
+	})
+}
+
+func (r *BackupScheduleReconciler) mapContributorResourceModifierConfigMapToBackupSchedules(
+	ctx context.Context,
+	obj client.Object,
+) []reconcile.Request {
+	cm, ok := obj.(*corev1.ConfigMap)
+	if !ok {
+		return nil
+	}
+
+	scheduleList := &v1beta1.BackupScheduleList{}
+	if err := r.List(ctx, scheduleList, client.InNamespace(cm.Namespace)); err != nil {
+		return nil
+	}
+
+	requests := make([]reconcile.Request, 0, len(scheduleList.Items))
+	for i := range scheduleList.Items {
+		requests = append(requests, reconcile.Request{
+			NamespacedName: types.NamespacedName{
+				Namespace: scheduleList.Items[i].Namespace,
+				Name:      scheduleList.Items[i].Name,
+			},
+		})
+	}
+	return requests
 }

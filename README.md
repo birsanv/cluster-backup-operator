@@ -417,6 +417,21 @@ Use the [restore sample](https://github.com/stolostron/cluster-backup-operator/b
 
 After you create a `Restore.cluster.open-cluster-management.io` resource on the hub, you should be able to run `oc get restore -n open-cluster-management-backup` and get the status of the restore operation. You should also be able to verify on your hub that the backed up resources contained by the backup file have been created.
 
+#### Velero restore resource modifiers (ACM `Restore` only)
+
+When the operator creates `velero.io/Restore` objects for an ACM `Restore`, each one references a single aggregated Velero [restore resource modifier](https://velero.io/docs/main/restore-resource-modifiers/) ConfigMap: `acm-velero-restore-resource-modifiers` in the backup namespace.
+
+The operator builds that ConfigMap on every `BackupSchedule` reconcile (including when the schedule is **paused**) and again when an ACM `Restore` starts:
+
+- **Core rules** (operator-owned) include setting `spec.shutdown: true` on every restored `postgresclusters.postgres-operator.crunchydata.com` so pgBackRest does not archive to the wrong repository before cutover.
+- **Contributor ConfigMaps** use annotation `cluster.open-cluster-management.io/backup-modifier: <component-id>` and data key `resource-modifier-rules.yaml`. Rules are merged into the master ConfigMap in annotation order. Label contributor ConfigMaps with `cluster.open-cluster-management.io/backup: credentials` (or another backup label) so they are included in hub backups.
+
+Do not edit the master ConfigMap directly; changes are overwritten on reconcile. See [config/velero/acm-velero-restore-modifier-contributor-example.yaml](config/velero/acm-velero-restore-modifier-contributor-example.yaml).
+
+After database cutover, set `spec.shutdown: false` on the `PostgresCluster` when pgBackRest paths and in-place restore are complete.
+
+Requires a Velero/OADP version that supports `Restore.spec.resourceModifier`.
+
 ### Cleaning up the hub before restore
 Velero updates existing resources if they have changed with the currently restored backup. It does not clean up delta resources, which are resources created by a previous restore and not part of the currently restored backup. This limits the scenarios that can be used when restoring hub data on a new hub. Unless the restore is applied only once, the new hub could not be relibly used as a passive configuration: the data on this hub is not reflective of the data available with the restored resources.
 

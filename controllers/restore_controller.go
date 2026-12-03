@@ -102,6 +102,7 @@ type RestoreReconciler struct {
 //+kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 //+kubebuilder:rbac:groups=velero.io,resources=backupstoragelocations,verbs=get;list;watch
 //+kubebuilder:rbac:groups=velero.io,resources=deletebackuprequests,verbs=create;list;watch
+//+kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
@@ -721,6 +722,12 @@ func (r *RestoreReconciler) initVeleroRestores(
 			restore,
 		)
 		return false, "", nil, false
+	}
+
+	if err := ensureMergedRestoreResourceModifierConfigMap(
+		ctx, r.Client, r.Scheme, restore.Namespace, nil,
+	); err != nil {
+		return false, "", err, false
 	}
 
 	newVeleroRestoreCreated := false

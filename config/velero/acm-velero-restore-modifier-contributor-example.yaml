@@ -1,0 +1,31 @@
+# Optional contributor ConfigMap for ACM Velero restore resource modifiers.
+# The operator merges all ConfigMaps with annotation cluster.open-cluster-management.io/backup-modifier
+# into the master ConfigMap acm-velero-restore-resource-modifiers (owned by BackupSchedule).
+# Do not edit the master ConfigMap manually.
+#
+# PostgresCluster shutdown is included in operator core rules; this example adds a custom rule.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: acm-velero-restore-modifier-example
+  namespace: open-cluster-management-backup
+  annotations:
+    cluster.open-cluster-management.io/backup-modifier: example
+  labels:
+    cluster.open-cluster-management.io/backup: credentials
+data:
+  resource-modifier-rules.yaml: |
+    version: v1
+    resourceModifierRules:
+    - conditions:
+        groupResource: secrets
+        resourceNameRegex: "^site-specific-"
+      mergePatches:
+      - patchData: |
+          {
+            "metadata": {
+              "labels": {
+                "restored-by": "acm-example-modifier"
+              }
+            }
+          }

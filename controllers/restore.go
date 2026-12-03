@@ -980,6 +980,9 @@ func setOptionalProperties(
 	if acmRestore.Spec.NamespaceMapping != nil {
 		veleroRestore.Spec.NamespaceMapping = acmRestore.Spec.NamespaceMapping
 	}
+
+	// Velero applies merged restore resource modifier rules before resources hit the API.
+	setACMRestoreResourceModifier(veleroRestore)
 }
 
 // set user options for resource filtering
